@@ -13,9 +13,11 @@ MS Forms XLSX column layout (1-indexed):
 
 Usage:
   pip install openpyxl
-  python karaoke_system.py responses.xlsx
+  python Main.py [REPLACE WITH MS FORM OUTPUT FILE].xlsx
 
   Or just run without arguments to try the built-in demo.
+
+   Commands:  [Enter] = play next   |  q = quit   |  s = skip   |  h = history
 
 delete the log file to reset the "played" record
 log file used to track which song has been played so it doesn't reset if closed mid way through
