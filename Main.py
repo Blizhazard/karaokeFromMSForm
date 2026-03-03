@@ -21,6 +21,8 @@ import webbrowser
 import urllib.parse
 from collections import deque, defaultdict
 from pathlib import Path
+import threading
+import time
 
 try:
     import openpyxl
@@ -38,6 +40,9 @@ HEADER_ROWS = 1
 
 # Log file
 LOG_FILE = "karaoke_history.log"
+
+# Polling interval for checking updates to the XLSX file
+POLL_INTERVAL = 15 
 
 # ── YouTube search helper ─────────────────────────────────────────────────────
 def youtube_search_url(song: str) -> str:
@@ -62,7 +67,7 @@ def log_played(singer: str, song: str):
 
 
 # ── XLSX loader ───────────────────────────────────────────────────────────────
-def load_requests(xlsx_path: str) -> list[dict]:
+def load_requests(xlsx_path: str, silent: bool = False) -> list[dict]:
     path = Path(xlsx_path)
     if not path.exists():
         raise FileNotFoundError(f"File not found: {xlsx_path}")
@@ -88,7 +93,9 @@ def load_requests(xlsx_path: str) -> list[dict]:
             requests.append({"name": name, "song": song, "link": link})
 
     wb.close()
-    print(f"✅  Loaded {len(requests)} request(s) from '{xlsx_path}'")
+    
+    if not silent:
+        print(f"✅  Loaded {len(requests)} request(s) from '{xlsx_path}'")
     return requests
 
 
@@ -122,6 +129,7 @@ class RoundRobinQueue:
         played = load_played_log()  # Load already-played songs to avoid repeats
         self._pending: dict[str, deque] = defaultdict(deque)
         self._singer_order: list[str] = []
+        self._seen = set()
 
         for req in requests:
             singer = req["name"]
@@ -136,6 +144,8 @@ class RoundRobinQueue:
         self._current_round: list[tuple] = []
         self._history: list[dict] = []
         self._build_round()
+        self._seen.add(f"{singer}||{req['song']}")
+
 
     def _build_round(self):
         self._current_round = []
@@ -161,6 +171,32 @@ class RoundRobinQueue:
             self._round += 1
             self._build_round()
         return singer, entry
+    
+    def add_requests(self, requests: list[dict]) -> int:
+        added = 0
+        for req in requests:
+            singer = req["name"]
+            key = f"{singer}||{req['song']}"
+            if key in self._seen:
+                continue
+            self._seen.add(key)
+            entry = {"song": req["song"], "link": req["link"]}
+
+            if singer not in self._pending:
+                self._singer_order.append(singer)
+
+            # If this singer already has a slot in the current round,
+            # queue the song for a future round as normal
+            current_singers = {s for s, _ in self._current_round}
+            if singer in current_singers:
+                self._pending[singer].append(entry)
+            else:
+                # Singer has no slot yet this round — add them in directly
+                self._current_round.append((singer, entry))
+
+            added += 1
+        return added
+    
 
     # ── Display helpers ───────────────────────────────────────────────────────
     def show_queue(self):
@@ -207,7 +243,6 @@ def run_queue(queue: RoundRobinQueue):
 
     while queue.has_next():
         queue.show_queue()
-
         nxt = queue.peek()
         if nxt:
             singer, entry = nxt
@@ -240,13 +275,39 @@ def run_queue(queue: RoundRobinQueue):
 
     queue.show_history()
 
+def watch_for_new_requests(xlsx_path: str, queue: RoundRobinQueue, last_row: list):
+    """Runs in a background thread, polling the xlsx for new rows."""
+    while True:
+        time.sleep(POLL_INTERVAL)
+        try:
+            all_requests = load_requests(xlsx_path, silent=True)
+            new_requests = all_requests[last_row[0]:]  # rows beyond what we've seen
+            if new_requests:
+                added = queue.add_requests(new_requests)
+                last_row[0] = len(all_requests)
+                if added:
+                    print(f"\n  🆕  {added} new request(s) added to the queue! ")
+        except Exception as e:
+            print(f"\n  ⚠️  Could not re-read file: {e}")
+
 
 # ── Entry points ──────────────────────────────────────────────────────────────
 def run(xlsx_path: str):
     requests = load_requests(xlsx_path)
     if not requests:
         sys.exit("No valid requests found in the file.")
-    run_queue(RoundRobinQueue(requests))
+
+    queue = RoundRobinQueue(requests)
+    last_row = [len(requests)]  # mutable container shared with thread
+
+    watcher = threading.Thread(
+        target=watch_for_new_requests,
+        args=(xlsx_path, queue, last_row),
+        daemon=True  # dies automatically when main program exits
+    )
+    watcher.start()
+
+    run_queue(queue)
 
 
 def run_demo():
@@ -270,3 +331,5 @@ if __name__ == "__main__":
         run_demo()
     else:
         run(sys.argv[1])
+
+
