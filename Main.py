@@ -32,7 +32,9 @@ except ImportError:
 
 # ── Column positions (1-indexed to match Excel) ───────────────────────────────
 COL_NAME = 5   # E
+COL_NICKNAME = 6   # F 
 COL_SONG = 7   # G
+COL_EXTRA = 8   # H
 COL_LINK = 9   # I
 
 # How many header rows to skip (MS Forms has 1 header row)
@@ -84,13 +86,18 @@ def load_requests(xlsx_path: str, silent: bool = False) -> list[dict]:
         name = row[COL_NAME - 1] if len(row) >= COL_NAME else None
         song = row[COL_SONG - 1] if len(row) >= COL_SONG else None
         link = row[COL_LINK - 1] if len(row) >= COL_LINK else None
+        nickname = row[COL_NICKNAME - 1] if len(row) >= COL_NICKNAME else None
+        extra    = row[COL_EXTRA - 1]    if len(row) >= COL_EXTRA    else None
 
         name = str(name).strip() if name else ""
         song = str(song).strip() if song else ""
         link = str(link).strip() if link and str(link).strip().lower() not in ("none", "") else ""
+        nickname = str(nickname).strip() if nickname else ""
+        extra    = str(extra).strip()    if extra and str(extra).strip().lower() not in ("none", "") else ""
+
 
         if name and song:
-            requests.append({"name": name, "song": song, "link": link})
+            requests.append({"name": name, "nickname": nickname, "song": song, "extra": extra, "link": link})
 
     wb.close()
     
@@ -138,7 +145,12 @@ class RoundRobinQueue:
                 continue
             if singer not in self._pending:
                 self._singer_order.append(singer)
-            self._pending[singer].append({"song": req["song"], "link": req["link"]})
+            self._pending[singer].append({
+                "song": req["song"],
+                "link": req["link"],
+                "nickname": req["nickname"],
+                "extra": req["extra"],
+            })
 
         self._round = 1
         self._current_round: list[tuple] = []
@@ -180,7 +192,12 @@ class RoundRobinQueue:
             if key in self._seen:
                 continue
             self._seen.add(key)
-            entry = {"song": req["song"], "link": req["link"]}
+            entry = {
+                "song": req["song"],
+                "link": req["link"],
+                "nickname": req["nickname"],
+                "extra": req["extra"],
+            }
 
             if singer not in self._pending:
                 self._singer_order.append(singer)
@@ -246,8 +263,11 @@ def run_queue(queue: RoundRobinQueue):
         nxt = queue.peek()
         if nxt:
             singer, entry = nxt
+            display_name = entry["nickname"] if entry["nickname"] else singer
+            extra_hint   = f" · Extra Requests?:{entry['extra']}" if entry["extra"] else "No extra requests"
             link_hint = "  (has link)" if entry["link"] else "  (will search YouTube)"
-            print(f"\n  ▶  Next: {singer} — {entry['song']}{link_hint}")
+            print(f"\n  ▶  Next: {display_name} — {entry['song']} {extra_hint}{link_hint}")
+            print(HELP)
 
         cmd = input("\n  > ").strip().lower()
 
